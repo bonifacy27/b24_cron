@@ -1,9 +1,10 @@
 <?php
 /**
  * Связывает анкеты новых сотрудников НСК с учётными записями Битрикс24.
- * Crontab пользователя bitrix, каждые три часа по часовому поясу cron:
- * 0 0,3,6,9,12,15,18,21 * * * /usr/bin/php /home/bitrix/www/local/cron/sync_new_employee_accounts.php >> /home/bitrix/www/upload/logs/sync_new_employee_accounts.log 2>&1
- * Проверка без изменений: php sync_new_employee_accounts.php --dry-run
+ * /etc/cron.d, каждые три часа по часовому поясу cron:
+ * 0 0,3,6,9,12,15,18,21 * * * bitrix /usr/bin/php /home/bitrix/www/local/cron/sync_new_employee_accounts.php >> /home/bitrix/www/upload/logs/sync_new_employee_accounts.log 2>&1
+ * Проверка от root без изменений:
+ * runuser -u bitrix -- /usr/bin/php /home/bitrix/www/local/cron/sync_new_employee_accounts.php --dry-run
  */
 
 use Bitrix\Main\Loader;
@@ -263,14 +264,23 @@ function syncNewEmployee(int $cardId, array $properties, bool $dryRun): bool
 
 function runNewEmployeeSync(bool $dryRun): int
 {
-    $lock = @fopen($_SERVER['DOCUMENT_ROOT'] . '/upload/logs/sync_new_employee_accounts.lock', 'c');
-    if (!$lock) {
-        throw new RuntimeException('Не удалось открыть файл блокировки. Проверьте каталог upload/logs.');
-    }
+    $lock = null;
     try {
-        if (!flock($lock, LOCK_EX | LOCK_NB)) {
-            newEmployeeLog('Предыдущий запуск ещё выполняется.');
-            return 0;
+        if (!$dryRun) {
+            $lockPath = $_SERVER['DOCUMENT_ROOT'] . '/upload/logs/sync_new_employee_accounts.lock';
+            error_clear_last();
+            $lock = @fopen($lockPath, 'c');
+            if ($lock === false) {
+                $reason = error_get_last()['message'] ?? 'причина неизвестна';
+                throw new RuntimeException("Не удалось открыть файл блокировки {$lockPath}: {$reason}");
+            }
+            if (!flock($lock, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                if (!$wouldBlock) {
+                    throw new RuntimeException("Не удалось установить блокировку {$lockPath}.");
+                }
+                newEmployeeLog('Предыдущий запуск ещё выполняется.');
+                return 0;
+            }
         }
         if (!Loader::includeModule('iblock')) {
             throw new RuntimeException('Модуль iblock недоступен.');
@@ -311,7 +321,9 @@ function runNewEmployeeSync(bool $dryRun): int
             . ($dryRun ? ' (dry-run)' : ''));
         return $errors > 0 ? 2 : 0;
     } finally {
-        fclose($lock);
+        if (is_resource($lock)) {
+            fclose($lock);
+        }
     }
 }
 
