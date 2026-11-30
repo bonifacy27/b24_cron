@@ -12,6 +12,7 @@ use Bitrix\Main\UserTable;
 
 const STAFF_LIST = 196;
 const NSK_ORGANIZATION = 3197820;
+const ACCOUNT_FOUND_STATUS = 727;
 const EXCLUDED_STATUSES = [693, 694, 6207, 7393];
 const OFFICE_IDS = [
     3453455 => null, // Заполнить ID значения UF_MAIN_OFFICE для Емельяново.
@@ -58,7 +59,7 @@ function staffProperties(int $cardId): array
 {
     $result = CIBlockElement::GetProperty(STAFF_LIST, $cardId, ['value_id' => 'asc']);
     $properties = [];
-    $needed = [951, 952, 953, 954, 963, 969, 972, 1420, 1623, 2861];
+    $needed = [951, 952, 953, 954, 963, 969, 972, 999, 1420, 1623, 2861];
     while ($row = $result->Fetch()) {
         $id = (int)$row['ID'];
         if (in_array($id, $needed, true)) {
@@ -187,7 +188,7 @@ function historyContains(array $properties, string $marker): bool
     return false;
 }
 
-function saveAccountAndHistory(int $cardId, int $accountId, array $properties, string $message): void
+function saveAccountStatusAndHistory(int $cardId, int $accountId, array $properties, string $message): void
 {
     $history = $properties[2861] ?? [];
     if ($history[0]['MULTIPLE'] === 'Y') {
@@ -207,7 +208,11 @@ function saveAccountAndHistory(int $cardId, int $accountId, array $properties, s
             'DESCRIPTION' => $history[0]['DESCRIPTION']];
     }
 
-    CIBlockElement::SetPropertyValuesEx($cardId, STAFF_LIST, [972 => $accountId, 2861 => $newHistory]);
+    CIBlockElement::SetPropertyValuesEx($cardId, STAFF_LIST, [
+        972 => $accountId,
+        999 => ACCOUNT_FOUND_STATUS,
+        2861 => $newHistory,
+    ]);
 }
 
 function syncNewEmployee(int $cardId, array $properties, bool $dryRun): bool
@@ -224,12 +229,11 @@ function syncNewEmployee(int $cardId, array $properties, bool $dryRun): bool
     $fields = employeeProfile($properties);
     $photoId = (int)staffValue($properties, 969);
     $temporaryFile = null;
-    $fieldNames = array_keys($fields);
-    if ($photoId > 0) {
-        $fieldNames[] = 'PERSONAL_PHOTO';
+    $recordedValues = [];
+    foreach ($fields as $field => $value) {
+        $recordedValues[] = $field . '=' . ($value === false ? 'очищено' : $value);
     }
     $marker = "[cron:new-employee user={$accountId}]";
-    $details = "УЗ {$accountId}, поля " . implode(', ', $fieldNames);
     $history = $properties[2861][0] ?? [];
     if (($history['PROPERTY_TYPE'] ?? '') !== 'S' || !empty($history['USER_TYPE'])) {
         throw new RuntimeException('Свойство истории 2861 должно быть строкой.');
@@ -238,7 +242,10 @@ function syncNewEmployee(int $cardId, array $properties, bool $dryRun): bool
     try {
         if ($photoId > 0) {
             $fields['PERSONAL_PHOTO'] = employeePhoto($photoId, $temporaryFile);
+            $recordedValues[] = "PERSONAL_PHOTO=файл анкеты {$photoId}"
+                . ($temporaryFile === null ? '' : ' (уменьшен до 800×1024 или меньше)');
         }
+        $details = "УЗ {$accountId}, " . implode(', ', $recordedValues);
         if ($dryRun) {
             newEmployeeLog("DRY-RUN анкета {$cardId}, {$details}");
             return true;
@@ -247,11 +254,15 @@ function syncNewEmployee(int $cardId, array $properties, bool $dryRun): bool
         if (!$user->Update($accountId, $fields)) {
             throw new RuntimeException('Ошибка записи профиля: ' . strip_tags((string)$user->LAST_ERROR));
         }
-        saveAccountAndHistory($cardId, $accountId, $properties, $marker . ' ' . date('d.m.Y H:i:s') . ' ' . $details);
+        saveAccountStatusAndHistory($cardId, $accountId, $properties, $marker . ' ' . date('d.m.Y H:i:s') . ' ' . $details);
 
         $saved = staffProperties($cardId);
-        if (staffValue($saved, 972) !== (string)$accountId || !historyContains($saved, $marker)) {
-            throw new RuntimeException('Профиль обновлён, запись связи или истории не подтверждена.');
+        $status = $saved[999][0] ?? [];
+        $statusId = (int)($status['VALUE_ENUM_ID'] ?? $status['VALUE'] ?? 0);
+        if (staffValue($saved, 972) !== (string)$accountId
+            || $statusId !== ACCOUNT_FOUND_STATUS
+            || !historyContains($saved, $marker)) {
+            throw new RuntimeException('Профиль обновлён, запись связи, статуса или истории не подтверждена.');
         }
         newEmployeeLog("OK анкета {$cardId}, {$details}");
         return true;
