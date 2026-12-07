@@ -1,6 +1,6 @@
 <?php
 /**
- * Синхронизирует UF_MAIN_OFFICE всех пользователей по строке UF_CABINET.
+ * Синхронизирует UF_MAIN_OFFICE активных пользователей по строке UF_CABINET.
  *
  * Запись для /etc/cron.d на сервере Битрикс (понедельник, 03:30 МСК):
  * CRON_TZ=Europe/Moscow
@@ -69,8 +69,8 @@ try {
 
     $by = 'ID';
     $order = 'ASC';
-    $users = CUser::GetList($by, $order, [], [
-        'FIELDS' => ['ID'],
+    $users = CUser::GetList($by, $order, ['ACTIVE' => 'Y'], [
+        'FIELDS' => ['ID', 'ACTIVE'],
         'SELECT' => ['UF_CABINET', 'UF_MAIN_OFFICE'],
     ]);
 
@@ -79,6 +79,10 @@ try {
     $changed = 0;
     $errors = 0;
     while ($row = $users->Fetch()) {
+        if ($row['ACTIVE'] !== 'Y') {
+            continue;
+        }
+
         ++$processed;
         $userId = (int)$row['ID'];
         $targetOffice = mainOfficeForCabinet((string)$row['UF_CABINET']);
